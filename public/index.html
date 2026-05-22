@@ -32,9 +32,11 @@
       />
     </div>
 
-    <!-- Settings Button -->
     <button class="settings-btn-header" id="settings-trigger" title="Beállítások">
       ⚙ Beállítások
+    </button>
+    <button class="settings-btn-header" id="mods-manager-trigger" title="Telepített modok" style="margin-left:0;">
+      📦 Modok
     </button>
 
     <div class="header-status" id="header-status">
@@ -218,6 +220,26 @@
   </div>
 </div>
 
+
+<!-- ═══════════════ MODAL: MOD MANAGER ═══════════════ -->
+<div class="modal-backdrop" id="mods-backdrop">
+  <div class="modal" style="max-width: 780px; max-height: 88vh; display:flex; flex-direction:column;">
+    <button class="modal-close" id="mods-close" title="Bezárás">✕</button>
+    <div class="modal-body" style="overflow-y:auto; flex:1;">
+      <h2 class="modal-title" style="font-size:18px;">📦 TELEPÍTETT MODOK</h2>
+      <p style="color:var(--text-dim);font-size:12px;font-family:var(--font-mono);margin-bottom:20px;letter-spacing:1px;">
+        MOD MANAGER — Engedélyezés, tiltás, frissítés ellenőrzés, eltávolítás
+      </p>
+
+      <div id="mods-list" style="display:flex;flex-direction:column;gap:10px;">
+        <!-- populated by JS -->
+        <div style="color:var(--text-dim);font-size:12px;text-align:center;padding:40px 0;font-family:var(--font-mono);">
+          Betöltés...
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
 
 <!-- ═══════════════ WIDGET: ACTIVE DOWNLOADS ═══════════════ -->
 <div class="dl-panel" id="dl-panel">

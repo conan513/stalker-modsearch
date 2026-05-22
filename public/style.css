@@ -875,3 +875,107 @@ header {
   .dl-panel { width: calc(100% - 48px); right: 24px; }
 }
 
+/* ── Mod Manager ─────────────────────────────────────────────────────────── */
+.mod-card {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 14px 16px;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  transition: border-color 0.2s, background 0.2s;
+}
+.mod-card:hover { border-color: rgba(57,255,20,0.3); }
+.mod-card.disabled {
+  opacity: 0.5;
+  border-color: rgba(57,255,20,0.08);
+}
+.mod-card-info { flex: 1; min-width: 0; }
+.mod-card-title {
+  font-family: var(--font-ui);
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--text-bright);
+  margin-bottom: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mod-card-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.mod-card-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; flex-wrap: wrap; }
+
+/* Toggle switch */
+.mod-toggle-wrap { display: flex; align-items: center; gap: 8px; }
+.mod-toggle-label { font-family: var(--font-mono); font-size: 11px; color: var(--text-dim); }
+.mod-toggle {
+  position: relative;
+  width: 40px;
+  height: 20px;
+  cursor: pointer;
+}
+.mod-toggle input { opacity: 0; width: 0; height: 0; }
+.mod-toggle-slider {
+  position: absolute;
+  inset: 0;
+  background: rgba(57,255,20,0.08);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  transition: 0.25s;
+}
+.mod-toggle-slider::before {
+  content: '';
+  position: absolute;
+  width: 14px; height: 14px;
+  left: 2px; top: 2px;
+  background: var(--text-dim);
+  border-radius: 50%;
+  transition: 0.25s;
+}
+.mod-toggle input:checked + .mod-toggle-slider { background: rgba(57,255,20,0.2); border-color: var(--green); }
+.mod-toggle input:checked + .mod-toggle-slider::before { transform: translateX(20px); background: var(--green); box-shadow: 0 0 6px var(--green-glow); }
+
+/* Update badge */
+.mod-update-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  background: rgba(255,152,0,0.12);
+  border: 1px solid rgba(255,152,0,0.3);
+  color: var(--amber);
+  animation: pulse-amber 2s ease-in-out infinite;
+}
+@keyframes pulse-amber {
+  0%,100% { box-shadow: 0 0 4px rgba(255,152,0,0.2); }
+  50%      { box-shadow: 0 0 10px rgba(255,152,0,0.5); }
+}
+.mod-ok-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  background: rgba(57,255,20,0.07);
+  border: 1px solid rgba(57,255,20,0.2);
+  color: var(--green-dim);
+}
+.mod-files-count {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+

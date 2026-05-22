@@ -144,7 +144,7 @@ async function copyFileWithConflictResolution(srcPath, destPath, fileRelPath, ta
   }
 }
 
-async function mergeDirectoryAsync(srcDir, destDir, baseDestDir, task) {
+async function mergeDirectoryAsync(srcDir, destDir, baseDestDir, task, collectedFiles = []) {
   if (task.status === 'aborted' || task.status === 'failed') throw new Error('aborted');
   const entries = fs.readdirSync(srcDir, { withFileTypes: true });
   for (const entry of entries) {
@@ -154,11 +154,44 @@ async function mergeDirectoryAsync(srcDir, destDir, baseDestDir, task) {
 
     if (entry.isDirectory()) {
       fs.mkdirSync(destPath, { recursive: true });
-      await mergeDirectoryAsync(srcPath, destPath, baseDestDir, task);
+      await mergeDirectoryAsync(srcPath, destPath, baseDestDir, task, collectedFiles);
     } else if (entry.isFile()) {
       await copyFileWithConflictResolution(srcPath, destPath, fileRelPath, task);
+      collectedFiles.push(fileRelPath);
     }
   }
+}
+
+// ── Manifest helpers ──────────────────────────────────────────────────────
+function manifestDir(installPath) {
+  return path.join(installPath, '.mod-manifests');
+}
+
+function saveManifest(installPath, manifest) {
+  const dir = manifestDir(installPath);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, manifest.id + '.json'), JSON.stringify(manifest, null, 2), 'utf8');
+}
+
+function loadAllManifests(installPath) {
+  const dir = manifestDir(installPath);
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir)
+    .filter(f => f.endsWith('.json'))
+    .map(f => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return null; } })
+    .filter(Boolean)
+    .sort((a, b) => new Date(b.installedAt) - new Date(a.installedAt));
+}
+
+function loadManifest(installPath, modId) {
+  const file = path.join(manifestDir(installPath), modId + '.json');
+  if (!fs.existsSync(file)) return null;
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+function deleteManifest(installPath, modId) {
+  const file = path.join(manifestDir(installPath), modId + '.json');
+  if (fs.existsSync(file)) fs.unlinkSync(file);
 }
 
 // ── Browser singleton ─────────────────────────────────────────────────────
@@ -407,7 +440,7 @@ app.get('/api/install/gamedatas', (req, res) => {
 
 // Install wizard — perform the merge
 app.post('/api/install', async (req, res) => {
-  const { taskId, gamedataPaths, targetPath } = req.body;
+  const { taskId, gamedataPaths, targetPath, moddbUrl } = req.body;
   if (!gamedataPaths || !targetPath)
     return res.status(400).json({ success: false, error: 'Hiányzó paraméterek' });
 
@@ -422,27 +455,37 @@ app.post('/api/install', async (req, res) => {
       task.conflictResolution = null;
       task.conflict = null;
 
-      // Ensure targetPath folder exists (e.g. /path/to/stalker-anomaly)
       fs.mkdirSync(targetPath, { recursive: true });
 
       console.log(`[INSTALL] Task ${taskId}: merging ${gamedataPaths.length} gamedata(s) into ${targetPath}`);
 
+      const allCollectedFiles = [];
+
       for (const gdPath of gamedataPaths) {
         if (task.status === 'aborted' || task.status === 'failed') break;
 
-        // Get the folder name itself (usually 'gamedata')
-        const folderName = path.basename(gdPath);
-        // Destination directory will be targetPath/gamedata
+        const folderName = path.basename(gdPath); // usually 'gamedata'
         const destGdPath = path.join(targetPath, folderName);
-
-        // Ensure the destGdPath exists (e.g. /path/to/stalker-anomaly/gamedata)
         fs.mkdirSync(destGdPath, { recursive: true });
 
         console.log(`[INSTALL] Copying ${gdPath} -> ${destGdPath}`);
-        await mergeDirectoryAsync(gdPath, destGdPath, targetPath, task);
+        await mergeDirectoryAsync(gdPath, destGdPath, targetPath, task, allCollectedFiles);
       }
 
       if (task.status !== 'aborted' && task.status !== 'failed') {
+        // Save manifest
+        const manifest = {
+          id: taskId,
+          title: task.title || 'Ismeretlen addon',
+          moddbUrl: moddbUrl || null,
+          installPath: targetPath,
+          installedAt: new Date().toISOString(),
+          enabled: true,
+          files: allCollectedFiles
+        };
+        saveManifest(targetPath, manifest);
+        console.log(`[INSTALL] Manifest saved: ${allCollectedFiles.length} files tracked.`);
+
         task.status = 'installed';
         task.progress = 100;
         console.log(`[INSTALL] Task ${taskId}: DONE`);
@@ -459,6 +502,113 @@ app.post('/api/install', async (req, res) => {
       }
     }
   })();
+});
+
+// ── Mod Manager API ────────────────────────────────────────────────────────
+
+// List all installed mods
+app.get('/api/mods', (req, res) => {
+  const installPath = config.installPath;
+  if (!installPath) return res.json({ success: true, mods: [] });
+  const mods = loadAllManifests(installPath);
+  res.json({ success: true, mods });
+});
+
+// Toggle a mod enabled/disabled
+app.post('/api/mods/:id/toggle', async (req, res) => {
+  const { id } = req.params;
+  const installPath = config.installPath;
+  const manifest = loadManifest(installPath, id);
+  if (!manifest) return res.status(404).json({ success: false, error: 'Mod manifest nem található.' });
+
+  const disabledBase = path.join(installPath, '.disabled', id);
+
+  try {
+    if (manifest.enabled) {
+      // Disable: move files to .disabled/<id>/
+      console.log(`[MOD TOGGLE] Disabling mod: ${manifest.title}`);
+      for (const relFile of manifest.files) {
+        const src = path.join(installPath, relFile);
+        const dest = path.join(disabledBase, relFile);
+        if (fs.existsSync(src)) {
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.renameSync(src, dest);
+        }
+      }
+      manifest.enabled = false;
+    } else {
+      // Enable: move files back from .disabled/<id>/
+      console.log(`[MOD TOGGLE] Enabling mod: ${manifest.title}`);
+      for (const relFile of manifest.files) {
+        const src = path.join(disabledBase, relFile);
+        const dest = path.join(installPath, relFile);
+        if (fs.existsSync(src)) {
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.renameSync(src, dest);
+        }
+      }
+      manifest.enabled = true;
+    }
+    saveManifest(installPath, manifest);
+    res.json({ success: true, manifest });
+  } catch (e) {
+    console.error('[MOD TOGGLE ERROR]', e.message);
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// Uninstall a mod (delete all tracked files + manifest)
+app.delete('/api/mods/:id', (req, res) => {
+  const { id } = req.params;
+  const installPath = config.installPath;
+  const manifest = loadManifest(installPath, id);
+  if (!manifest) return res.status(404).json({ success: false, error: 'Mod manifest nem található.' });
+
+  try {
+    const basePath = manifest.enabled ? installPath : path.join(installPath, '.disabled', id);
+    let removed = 0;
+    for (const relFile of manifest.files) {
+      const target = path.join(basePath, relFile);
+      if (fs.existsSync(target)) { fs.unlinkSync(target); removed++; }
+    }
+    // Also remove disabled backup dir if exists
+    const disabledBase = path.join(installPath, '.disabled', id);
+    if (fs.existsSync(disabledBase)) fs.rmSync(disabledBase, { recursive: true, force: true });
+    deleteManifest(installPath, id);
+    console.log(`[MOD UNINSTALL] ${manifest.title}: removed ${removed} files.`);
+    res.json({ success: true, removed });
+  } catch (e) {
+    console.error('[MOD UNINSTALL ERROR]', e.message);
+    res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+// Check for update: re-fetch ModDB page and compare dates
+app.get('/api/mods/:id/check-update', async (req, res) => {
+  const { id } = req.params;
+  const installPath = config.installPath;
+  const manifest = loadManifest(installPath, id);
+  if (!manifest) return res.status(404).json({ success: false, error: 'Mod manifest nem található.' });
+  if (!manifest.moddbUrl) return res.json({ success: true, hasUpdate: false, reason: 'Nincs ModDB URL a manifestben.' });
+
+  try {
+    const html = await fetchPage(manifest.moddbUrl);
+    const detail = parseAddonDetail(html);
+    const remoteAdded = detail?.stats?.added || null;
+    const installedAt = manifest.installedAt;
+
+    let hasUpdate = false;
+    let remoteDate = null;
+    if (remoteAdded) {
+      remoteDate = new Date(remoteAdded);
+      const localDate = new Date(installedAt);
+      hasUpdate = remoteDate > localDate;
+    }
+    res.json({ success: true, hasUpdate, remoteAdded, installedAt, title: detail?.title || manifest.title });
+  } catch (e) {
+    console.error('[UPDATE CHECK ERROR]', e.message);
+    res.status(500).json({ success: false, error: e.message });
+  }
 });
 
 // Resolve conflict for a specific install task

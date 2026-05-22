@@ -325,7 +325,8 @@ async function confirmInstall() {
       body: JSON.stringify({
         taskId: installState.taskId,
         gamedataPaths: selected.map(i => i.absPath),
-        targetPath
+        targetPath,
+        moddbUrl: installState.moddbUrl || null
       })
     });
     const data = await res.json();
@@ -336,6 +337,126 @@ async function confirmInstall() {
       startPolling();
     } else { showToast('Hiba: ' + data.error); }
   } catch (e) { showToast('Nem sikerült a telepítési kérés elküldése.'); }
+}
+
+// ── Mod Manager ─────────────────────────────────────────────────────────
+const modsBackdrop = document.getElementById('mods-backdrop');
+const modsClose    = document.getElementById('mods-close');
+const modsList     = document.getElementById('mods-list');
+
+async function openModManager() {
+  modsBackdrop.classList.add('open');
+  document.body.style.overflow = 'hidden';
+  modsList.innerHTML = `<div style="color:var(--text-dim);font-size:12px;text-align:center;padding:40px 0;font-family:var(--font-mono);">Betöltés...</div>`;
+  try {
+    const res = await fetch('/api/mods');
+    const data = await res.json();
+    if (!data.success) throw new Error(data.error);
+    renderMods(data.mods);
+  } catch (e) {
+    modsList.innerHTML = `<div style="color:var(--red);font-family:var(--font-mono);font-size:12px;padding:20px;">Hiba: ${escHtml(e.message)}</div>`;
+  }
+}
+
+function closeModManager() {
+  modsBackdrop.classList.remove('open');
+  document.body.style.overflow = '';
+}
+
+function renderMods(mods) {
+  if (!mods || mods.length === 0) {
+    modsList.innerHTML = `<div style="color:var(--text-dim);font-size:13px;text-align:center;padding:50px 0;font-family:var(--font-mono);">Nincs telepített mod.<br><span style="font-size:11px;opacity:.6">Telepíts egy modt az addon keresőből.</span></div>`;
+    return;
+  }
+  modsList.innerHTML = mods.map(mod => {
+    const installedDate = mod.installedAt ? new Date(mod.installedAt).toLocaleDateString('hu-HU') : '?';
+    const fileCount = mod.files ? mod.files.length : 0;
+    return `
+    <div class="mod-card ${mod.enabled ? '' : 'disabled'}" id="mod-card-${escHtml(mod.id)}">
+      <div class="mod-card-info">
+        <div class="mod-card-title" title="${escHtml(mod.title)}">${escHtml(mod.title)}</div>
+        <div class="mod-card-meta">
+          <span>📅 Telepítve: ${installedDate}</span>
+          <span class="mod-files-count">📂 ${fileCount} fájl</span>
+          ${mod.moddbUrl ? `<a href="${escHtml(mod.moddbUrl)}" target="_blank" rel="noopener" style="color:var(--green-dim);">ModDB ↗</a>` : ''}
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;" id="mod-badge-${escHtml(mod.id)}">
+          <span class="${mod.enabled ? 'mod-ok-badge' : 'mod-update-badge'}">${mod.enabled ? '✔ Aktív' : '■ Letiltva'}</span>
+        </div>
+      </div>
+      <div class="mod-card-actions">
+        <label class="mod-toggle" title="${mod.enabled ? 'Letiltás' : 'Engedélyezés'}">
+          <input type="checkbox" ${mod.enabled ? 'checked' : ''} onchange="toggleMod('${escHtml(mod.id)}', this)">
+          <span class="mod-toggle-slider"></span>
+        </label>
+        ${mod.moddbUrl ? `<button class="btn btn-secondary" style="padding:4px 10px;font-size:11px;" onclick="checkModUpdate('${escHtml(mod.id)}')">&#8635; Frissítés</button>` : ''}
+        <button class="btn btn-secondary" style="padding:4px 10px;font-size:11px;color:var(--red);border-color:rgba(255,51,51,0.3);" onclick="uninstallMod('${escHtml(mod.id)}', '${escHtml(mod.title)}')">&#x1F5D1; Törlés</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function toggleMod(modId, checkbox) {
+  checkbox.disabled = true;
+  try {
+    const res = await fetch(`/api/mods/${modId}/toggle`, { method: 'POST' });
+    const data = await res.json();
+    if (data.success) {
+      const card = document.getElementById(`mod-card-${modId}`);
+      const badge = document.getElementById(`mod-badge-${modId}`);
+      if (data.manifest.enabled) {
+        card.classList.remove('disabled');
+        badge.innerHTML = `<span class="mod-ok-badge">✔ Aktív</span>`;
+        showToast(`✅ Engedélyezve: ${data.manifest.title}`);
+      } else {
+        card.classList.add('disabled');
+        badge.innerHTML = `<span class="mod-update-badge">■ Letiltva</span>`;
+        showToast(`⚪ Letiltva: ${data.manifest.title}`);
+      }
+    } else {
+      showToast('Hiba: ' + data.error);
+      checkbox.checked = !checkbox.checked;
+    }
+  } catch (e) {
+    showToast('Hálózati hiba.');
+    checkbox.checked = !checkbox.checked;
+  }
+  checkbox.disabled = false;
+}
+
+async function uninstallMod(modId, title) {
+  if (!confirm(`Biztosan törölöd a(z) "${title}" modt? Az összes fájlja törlődik!`)) return;
+  try {
+    const res = await fetch(`/api/mods/${modId}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`🗑 Eltávolítva: ${title} (${data.removed} fájl)`);
+      document.getElementById(`mod-card-${modId}`)?.remove();
+      if (modsList.children.length === 0) renderMods([]);
+    } else {
+      showToast('Hiba: ' + data.error);
+    }
+  } catch (e) { showToast('Hálózati hiba.'); }
+}
+
+async function checkModUpdate(modId) {
+  const badge = document.getElementById(`mod-badge-${modId}`);
+  if (badge) badge.innerHTML += ` <span style="font-family:var(--font-mono);font-size:10px;color:var(--text-dim);">Ellenőrzés...</span>`;
+  try {
+    const res = await fetch(`/api/mods/${modId}/check-update`);
+    const data = await res.json();
+    if (!data.success) { showToast('Hiba: ' + data.error); return; }
+    if (data.hasUpdate) {
+      if (badge) badge.innerHTML = `<span class="mod-update-badge">⚠ Új verzió elérhető! (${data.remoteAdded || ''})</span>`;
+      showToast(`⚠ Frissítés elérhető: ${data.title}`);
+    } else {
+      if (badge) {
+        const cur = badge.querySelector('.mod-ok-badge, .mod-update-badge');
+        if (cur) cur.after(Object.assign(document.createElement('span'), { className:'mod-ok-badge', textContent:'✔ Naprakész' }));
+      }
+      showToast(`✔ Naprakész: ${data.title}`);
+    }
+  } catch (e) { showToast('Hálózati hiba.'); }
 }
 
 // ── Conflict Resolution Modal ──────────────────────────────────────────────
@@ -513,6 +634,11 @@ installConfirm.addEventListener('click', confirmInstall);
 installSelectAll.addEventListener('click', selectAllGd);
 installBackdrop.addEventListener('click', e => { if (e.target === installBackdrop) installBackdrop.classList.remove('open'); });
 
+// Mod Manager
+document.getElementById('mods-manager-trigger').addEventListener('click', openModManager);
+modsClose.addEventListener('click', closeModManager);
+modsBackdrop.addEventListener('click', e => { if (e.target === modsBackdrop) closeModManager(); });
+
 dlPanelToggle.addEventListener('click', () => dlPanel.classList.toggle('collapsed'));
 
 // Bind Conflict Resolution dialog buttons
@@ -528,6 +654,7 @@ document.addEventListener('keydown', e => {
     settingsBackdrop.classList.remove('open');
     installBackdrop.classList.remove('open');
     conflictBackdrop.classList.remove('open');
+    closeModManager();
   }
 });
 
