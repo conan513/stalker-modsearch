@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STALKER Anomaly — Addon Kereső</title>
+  <meta name="description" content="Keresd meg a legjobb STALKER Anomaly modokat és addonokat. Szűrj kategória, értékelés és letöltési szám alapján." />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<!-- ═══════════════ HEADER ═══════════════ -->
+<header>
+  <div class="header-inner">
+    <a class="logo" href="/" id="logo-link">
+      <div class="logo-icon"></div>
+      <div class="logo-text">
+        ANOMALY
+        <span>MOD DATABASE</span>
+      </div>
+    </a>
+
+    <div class="header-search">
+      <span class="search-icon">⌕</span>
+      <input
+        id="search-input"
+        class="search-input"
+        type="search"
+        placeholder="Keresés az addonok között..."
+        autocomplete="off"
+        spellcheck="false"
+      />
+    </div>
+
+    <div class="header-status" id="header-status">
+      <span class="status-dot"></span>ONLINE<br>
+      <span id="status-cache">MODDB SCRAPER</span>
+    </div>
+  </div>
+</header>
+
+<!-- ═══════════════ MAIN ═══════════════ -->
+<main class="app-wrapper">
+
+  <!-- Filters -->
+  <div class="filters-bar">
+    <span class="filter-label">Rendezés</span>
+    <select id="sort-select" class="filter-select">
+      <option value="ranktoday-desc">Népszerű ma</option>
+      <option value="ranktotal-desc">Legtöbb letöltés</option>
+      <option value="dateup-desc">Legújabb</option>
+      <option value="rating-desc">Legjobb értékelés</option>
+      <option value="downloads-desc">Legtöbbet letöltött</option>
+    </select>
+
+    <div class="filter-divider"></div>
+    <span class="filter-label">Kategória</span>
+    <select id="category-select" class="filter-select">
+      <option value="">Összes kategória</option>
+    </select>
+
+    <div class="filter-divider"></div>
+    <span class="results-count" id="results-count">
+      Betöltés...
+    </span>
+  </div>
+
+  <!-- Addon Grid -->
+  <div class="addons-grid" id="addons-grid">
+    <div class="loader-wrap">
+      <div class="radar"></div>
+      <div class="loader-text">SCANNING ZONE...</div>
+    </div>
+  </div>
+
+  <!-- Pagination -->
+  <div class="pagination" id="pagination"></div>
+
+</main>
+
+<!-- ═══════════════ MODAL ═══════════════ -->
+<div class="modal-backdrop" id="modal-backdrop">
+  <div class="modal" id="modal">
+    <button class="modal-close" id="modal-close" title="Bezárás">✕</button>
+    <div id="modal-content"></div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
