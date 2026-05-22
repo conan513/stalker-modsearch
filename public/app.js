@@ -2,54 +2,60 @@
 
 // ── State ──────────────────────────────────────────────────────────────────
 const state = {
-  query: '',
-  category: '',
-  sort: 'ranktoday-desc',
-  page: 1,
-  totalPages: 1,
-  loading: false,
-  addons: [],
+  query: '', category: '', sort: 'ranktoday-desc',
+  page: 1, totalPages: 1, loading: false, addons: [],
 };
 
+// Install wizard state
+let installState = { taskId: null, items: [] }; // items: [{absPath, relPath, parentLabel, enabled}]
+let dragSrcIdx = null;
+
+// Real-time conflict tracking state
+let currentConflictTask = null;
+
 // ── DOM refs ───────────────────────────────────────────────────────────────
-const grid = document.getElementById('addons-grid');
-const pagination = document.getElementById('pagination');
-const searchInput = document.getElementById('search-input');
-const sortSelect = document.getElementById('sort-select');
+const grid           = document.getElementById('addons-grid');
+const pagination     = document.getElementById('pagination');
+const searchInput    = document.getElementById('search-input');
+const sortSelect     = document.getElementById('sort-select');
 const categorySelect = document.getElementById('category-select');
-const resultsCount = document.getElementById('results-count');
-
-// Addon Detail Modal
-const modalBackdrop = document.getElementById('modal-backdrop');
-const modalContent = document.getElementById('modal-content');
-const modalClose = document.getElementById('modal-close');
-
-// Settings Modal
+const resultsCount   = document.getElementById('results-count');
+const modalBackdrop  = document.getElementById('modal-backdrop');
+const modalContent   = document.getElementById('modal-content');
+const modalClose     = document.getElementById('modal-close');
 const settingsBackdrop = document.getElementById('settings-backdrop');
-const settingsTrigger = document.getElementById('settings-trigger');
-const settingsClose = document.getElementById('settings-close');
-const settingsCancel = document.getElementById('settings-cancel');
-const settingsSave = document.getElementById('settings-save');
-const settingsDlPath = document.getElementById('settings-dl-path');
+const settingsTrigger  = document.getElementById('settings-trigger');
+const settingsClose    = document.getElementById('settings-close');
+const settingsCancel   = document.getElementById('settings-cancel');
+const settingsSave     = document.getElementById('settings-save');
+const settingsDlPath   = document.getElementById('settings-dl-path');
+const settingsInstPath = document.getElementById('settings-inst-path');
 
-// Downloads panel
-const dlPanel = document.getElementById('dl-panel');
+// Install wizard backdrop and target folder input
+const installBackdrop  = document.getElementById('install-backdrop');
+const installClose     = document.getElementById('install-close');
+const installCancel    = document.getElementById('install-cancel');
+const installConfirm   = document.getElementById('install-confirm');
+const installSelectAll = document.getElementById('install-select-all');
+const installGdList    = document.getElementById('install-gd-list');
+const installTargetPath = document.getElementById('install-target-path');
+
+// Conflict resolution modal
+const conflictBackdrop = document.getElementById('conflict-backdrop');
+const conflictFilePath = document.getElementById('conflict-file-path');
+
+const dlPanel      = document.getElementById('dl-panel');
 const dlPanelToggle = document.getElementById('dl-panel-toggle');
 const dlPanelCount = document.getElementById('dl-panel-count');
-const dlList = document.getElementById('dl-list');
-
-const toast = document.getElementById('toast');
+const dlList       = document.getElementById('dl-list');
+const toast        = document.getElementById('toast');
 
 // ── Init ───────────────────────────────────────────────────────────────────
 async function init() {
-  // Collapse downloads panel by default
   dlPanel.classList.add('collapsed');
-  
   await loadCategories();
   await loadSettings();
   await fetchAddons();
-  
-  // Initial poll for any active downloads left from previous backend session
   pollDownloads();
 }
 
@@ -62,13 +68,10 @@ async function loadCategories() {
     Object.entries(data.categories).forEach(([val, label]) => {
       if (!val) return;
       const opt = document.createElement('option');
-      opt.value = val;
-      opt.textContent = label;
+      opt.value = val; opt.textContent = label;
       categorySelect.appendChild(opt);
     });
-  } catch (e) {
-    console.warn('Could not load categories:', e);
-  }
+  } catch (e) { console.warn('Category load failed:', e); }
 }
 
 // ── Fetch Addons ──────────────────────────────────────────────────────────
@@ -76,72 +79,52 @@ async function fetchAddons() {
   if (state.loading) return;
   state.loading = true;
   renderLoader();
-
-  const params = new URLSearchParams({
-    q: state.query,
-    category: state.category,
-    sort: state.sort,
-    page: state.page,
-  });
-
+  const params = new URLSearchParams({ q: state.query, category: state.category, sort: state.sort, page: state.page });
   try {
     const res = await fetch(`/api/addons?${params}`);
     const data = await res.json();
-
     if (!data.success) throw new Error(data.error || 'Ismeretlen hiba');
-
     state.addons = data.addons;
     state.totalPages = data.totalPages || 1;
-
     renderGrid(data.addons);
     renderPagination(data.currentPage, data.totalPages);
     updateResultsCount(data.addons.length);
-  } catch (err) {
-    renderError(err.message);
-  } finally {
-    state.loading = false;
-  }
+  } catch (err) { renderError(err.message); }
+  finally { state.loading = false; }
 }
 
-// ── Settings Management ────────────────────────────────────────────────────
+// ── Settings ───────────────────────────────────────────────────────────────
 async function loadSettings() {
   try {
     const res = await fetch('/api/settings');
     const data = await res.json();
     if (data.success && data.settings) {
-      settingsDlPath.value = data.settings.downloadPath;
+      settingsDlPath.value = data.settings.downloadPath || '';
+      if (settingsInstPath) settingsInstPath.value = data.settings.installPath || '';
+      if (installTargetPath) installTargetPath.value = data.settings.installPath || '';
     }
-  } catch (e) {
-    console.error('Sikertelen beállítás betöltés:', e);
-  }
+  } catch (e) { console.error('Settings load failed:', e); }
 }
 
 async function saveSettings() {
   const downloadPath = settingsDlPath.value.trim();
-  if (!downloadPath) {
-    showToast('Kérlek adj meg egy érvényes elérési utat!');
-    return;
-  }
-  
+  if (!downloadPath) { showToast('Add meg a letöltési mappát!'); return; }
   try {
     const res = await fetch('/api/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ downloadPath })
+      body: JSON.stringify({ downloadPath, installPath: settingsInstPath ? settingsInstPath.value.trim() : '' })
     });
     const data = await res.json();
     if (data.success) {
-      showToast('Mentve: ' + data.settings.downloadPath);
+      showToast('Beállítások mentve!');
+      if (installTargetPath && data.settings.installPath) installTargetPath.value = data.settings.installPath;
       settingsBackdrop.classList.remove('open');
-    } else {
-      showToast('Hiba: ' + data.error);
-    }
-  } catch (e) {
-    showToast('Hálózati hiba történt.');
-  }
+    } else { showToast('Hiba: ' + data.error); }
+  } catch (e) { showToast('Hálózati hiba.'); }
 }
 
-// ── Downloads Handling ─────────────────────────────────────────────────────
+// ── Downloads ─────────────────────────────────────────────────────────────
 async function startDownload(url, title) {
   if (!url) return;
   try {
@@ -155,25 +138,13 @@ async function startDownload(url, title) {
       showToast('Átvitel elindítva: ' + title);
       dlPanel.classList.remove('collapsed');
       pollDownloads();
-    } else {
-      showToast('Hiba: ' + data.error);
-    }
-  } catch (e) {
-    showToast('Nem sikerült kapcsolatot létesíteni.');
-  }
+    } else { showToast('Hiba: ' + data.error); }
+  } catch (e) { showToast('Nem sikerült kapcsolatot létesíteni.'); }
 }
 
 let pollInterval = null;
-function startPolling() {
-  if (pollInterval) return;
-  pollInterval = setInterval(pollDownloads, 2000);
-}
-function stopPolling() {
-  if (pollInterval) {
-    clearInterval(pollInterval);
-    pollInterval = null;
-  }
-}
+function startPolling() { if (!pollInterval) pollInterval = setInterval(pollDownloads, 2000); }
+function stopPolling()  { if (pollInterval) { clearInterval(pollInterval); pollInterval = null; } }
 
 async function pollDownloads() {
   try {
@@ -182,361 +153,394 @@ async function pollDownloads() {
     if (!data.success) return;
     
     renderDownloads(data.downloads);
-    
-    // Check if any downloads are active (not completed/failed)
-    const list = Object.values(data.downloads);
-    const active = list.some(dl => dl.status !== 'completed' && dl.status !== 'failed');
-    
-    if (active) {
-      startPolling();
+
+    // Sync conflict status in real-time
+    const conflictTask = Object.values(data.downloads).find(dl => dl.status === 'conflict_pending');
+    if (conflictTask) {
+      if (currentConflictTask !== conflictTask.id) {
+        currentConflictTask = conflictTask.id;
+        openConflictModal(conflictTask);
+      }
     } else {
-      stopPolling();
+      if (currentConflictTask) {
+        currentConflictTask = null;
+        closeConflictModal();
+      }
     }
-  } catch (e) {
-    console.error('Download status polling error:', e);
-  }
+
+    const active = Object.values(data.downloads).some(dl =>
+      !['installed','install_failed','extracted_no_gamedata'].includes(dl.status) &&
+      dl.status !== 'failed'
+    );
+    active ? startPolling() : stopPolling();
+  } catch (e) { console.error('Poll error:', e); }
 }
 
 function renderDownloads(downloads) {
   const list = Object.values(downloads);
-  const activeCount = list.filter(dl => dl.status !== 'completed' && dl.status !== 'failed').length;
+  const activeCount = list.filter(dl => !['installed','install_failed','failed','extracted_no_gamedata'].includes(dl.status)).length;
   dlPanelCount.textContent = `${activeCount} aktív`;
-  
+
   if (list.length === 0) {
-    dlList.innerHTML = `
-      <div style="color: var(--text-dim); font-size: 12px; text-align: center; padding: 20px 0; font-family: var(--font-mono);">
-        Nincsenek aktív letöltések.
-      </div>`;
+    dlList.innerHTML = `<div style="color:var(--text-dim);font-size:12px;text-align:center;padding:20px 0;font-family:var(--font-mono);">Nincsenek aktív letöltések.</div>`;
     return;
   }
-  
-  // Sort latest first (using task ID timestamps)
+
   list.sort((a, b) => b.id.localeCompare(a.id));
-  
+
   dlList.innerHTML = list.map(dl => {
-    let statusText = 'Várakozás';
-    let statusClass = dl.status;
+    const statusMap = {
+      fetching: 'Zóna keresés...', opening: 'Lekérés...', preparing: 'Kapcsolódás...',
+      downloading: 'Letöltés...', extracting: 'Kibontás...', analyzing: 'Elemzés...',
+      ready: 'Kész ✓', installing: 'Telepítés...', installed: 'Telepítve ✓',
+      conflict_pending: 'Várakozás válaszra...',
+      install_failed: 'Telepítési hiba', failed: 'Hiba', extracted_no_gamedata: 'Nincs gamedata'
+    };
+    const statusText = statusMap[dl.status] || dl.status;
+
     let sizeInfo = '';
-    
-    if (dl.status === 'fetching') statusText = 'Zona keresés...';
-    else if (dl.status === 'opening') statusText = 'Lekérés...';
-    else if (dl.status === 'preparing') statusText = 'Kapcsolódás...';
-    else if (dl.status === 'downloading') {
-      statusText = 'Adatfolyam...';
-      if (dl.downloadedBytes) {
-        const mb = (dl.downloadedBytes / (1024 * 1024)).toFixed(1);
-        sizeInfo = `${mb} MB`;
-      }
-    } else if (dl.status === 'completed') {
-      statusText = 'Kész';
-      if (dl.totalBytes) {
-        const mb = (dl.totalBytes / (1024 * 1024)).toFixed(1);
-        sizeInfo = `${mb} MB`;
-      }
-    } else if (dl.status === 'failed') {
-      statusText = 'Sérült';
-    }
-    
-    const percent = dl.status === 'completed' ? 100 : (dl.status === 'failed' ? 0 : (dl.progress || 0));
-    
+    if (dl.status === 'downloading' && dl.downloadedBytes) sizeInfo = `${(dl.downloadedBytes/1048576).toFixed(1)} MB`;
+    else if (dl.totalBytes) sizeInfo = `${(dl.totalBytes/1048576).toFixed(1)} MB`;
+
+    const pct = dl.status === 'installed' ? 100 : dl.status === 'failed' ? 0 : (dl.progress || 0);
+    const isReady = dl.status === 'ready';
+
     return `
       <div class="dl-item">
         <div class="dl-item-title" title="${escHtml(dl.title)}">${escHtml(dl.title)}</div>
         <div class="dl-item-meta">
-          <span class="dl-item-status ${statusClass}">${statusText}</span>
+          <span class="dl-item-status ${dl.status}">${statusText}</span>
           <span>${sizeInfo}</span>
         </div>
-        <div class="dl-progress-container">
-          <div class="dl-progress-bar" style="width: ${percent}%"></div>
-        </div>
-        ${dl.error ? `<div style="color: var(--red); font-size: 11px; margin-top: 4px; font-family: var(--font-mono);">${escHtml(dl.error)}</div>` : ''}
+        <div class="dl-progress-container"><div class="dl-progress-bar" style="width:${pct}%"></div></div>
+        ${isReady ? `<button class="btn btn-primary" style="margin-top:8px;padding:6px 14px;font-size:11px;" onclick="openInstallWizard('${escHtml(dl.id)}')">⚙ TELEPÍTÉS</button>` : ''}
+        ${dl.error ? `<div style="color:var(--red);font-size:11px;margin-top:4px;font-family:var(--font-mono);">${escHtml(dl.error)}</div>` : ''}
       </div>`;
   }).join('');
 }
 
-// ── Render: Loader ─────────────────────────────────────────────────────────
-function renderLoader() {
-  grid.innerHTML = `
-    <div class="loader-wrap">
-      <div class="radar"></div>
-      <div class="loader-text">SCANNING ZONE...</div>
-    </div>`;
-  pagination.innerHTML = '';
+// ── Install Wizard ─────────────────────────────────────────────────────────
+async function openInstallWizard(taskId) {
+  installState.taskId = taskId;
+  try {
+    const res = await fetch(`/api/install/gamedatas?taskId=${taskId}`);
+    const data = await res.json();
+    if (!data.success) { showToast('Hiba: ' + data.error); return; }
+
+    // Build items list, all enabled, alphabetical order
+    installState.items = data.gamedatas.map(gd => ({ ...gd, enabled: true }));
+    renderInstallList();
+    installBackdrop.classList.add('open');
+  } catch (e) { showToast('Nem sikerült betölteni a gamedata listát.'); }
 }
 
-// ── Render: Error ──────────────────────────────────────────────────────────
-function renderError(msg) {
-  grid.innerHTML = `
-    <div class="error-state">
-      <div class="error-icon">⚠</div>
-      <h3>KAPCSOLATI HIBA</h3>
-      <p>${escHtml(msg)}</p>
-      <br>
-      <button class="btn btn-secondary" onclick="fetchAddons()" style="margin:auto">↺ Újra</button>
-    </div>`;
-}
-
-// ── Render: Grid ───────────────────────────────────────────────────────────
-function renderGrid(addons) {
-  if (!addons || addons.length === 0) {
-    grid.innerHTML = `
-      <div class="empty-state">
-        <div class="empty-icon">🔍</div>
-        <h3>Nem találtunk addonokat</h3>
-        <p style="color:var(--text-dim);font-family:var(--font-mono);font-size:13px">Próbálj más keresési feltételeket</p>
-      </div>`;
+function renderInstallList() {
+  if (installState.items.length === 0) {
+    installGdList.innerHTML = `<div style="color:var(--text-dim);font-size:12px;text-align:center;padding:20px;font-family:var(--font-mono);">Nem található gamedata mappa az archívumban.</div>`;
     return;
   }
 
-  grid.innerHTML = addons.map(addon => cardHTML(addon)).join('');
+  let orderNum = 0;
+  installGdList.innerHTML = installState.items.map((item, idx) => {
+    if (item.enabled) orderNum++;
+    return `
+    <div class="install-gd-row ${item.enabled ? '' : 'unchecked'}"
+         draggable="true"
+         data-idx="${idx}"
+         ondragstart="onDragStart(event,${idx})"
+         ondragover="onDragOver(event,${idx})"
+         ondragleave="onDragLeave(event)"
+         ondrop="onDrop(event,${idx})"
+         ondragend="onDragEnd(event)">
+      <span class="gd-drag-handle">⠿</span>
+      <span class="gd-order-badge">${item.enabled ? orderNum : '—'}</span>
+      <input type="checkbox" class="gd-checkbox" ${item.enabled ? 'checked' : ''}
+             onchange="toggleGdItem(${idx}, this.checked)">
+      <div class="gd-label">
+        <span>${escHtml(item.relPath)}</span>
+        <span class="gd-parent">Szülő: ${escHtml(item.parentLabel)}</span>
+      </div>
+    </div>`;
+  }).join('');
+}
 
+function toggleGdItem(idx, checked) {
+  installState.items[idx].enabled = checked;
+  renderInstallList();
+}
+
+function selectAllGd() {
+  const allEnabled = installState.items.every(i => i.enabled);
+  installState.items.forEach(i => i.enabled = !allEnabled);
+  renderInstallList();
+}
+
+// ── Drag and Drop ─────────────────────────────────────────────────────────
+function onDragStart(e, idx) {
+  dragSrcIdx = idx;
+  e.currentTarget.classList.add('dragging');
+  e.dataTransfer.effectAllowed = 'move';
+}
+
+function onDragOver(e, idx) {
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  if (idx === dragSrcIdx) return;
+  document.querySelectorAll('.install-gd-row').forEach(r => r.classList.remove('drag-over'));
+  e.currentTarget.classList.add('drag-over');
+}
+
+function onDragLeave(e) {
+  e.currentTarget.classList.remove('drag-over');
+}
+
+function onDrop(e, targetIdx) {
+  e.preventDefault();
+  if (dragSrcIdx === null || dragSrcIdx === targetIdx) return;
+  const items = installState.items;
+  const [moved] = items.splice(dragSrcIdx, 1);
+  items.splice(targetIdx, 0, moved);
+  installState.items = items;
+  renderInstallList();
+}
+
+function onDragEnd(e) {
+  dragSrcIdx = null;
+  document.querySelectorAll('.install-gd-row').forEach(r => {
+    r.classList.remove('dragging', 'drag-over');
+  });
+}
+
+async function confirmInstall() {
+  const targetPath = installTargetPath.value.trim();
+  if (!targetPath) { showToast('Add meg a célmappát!'); return; }
+
+  const selected = installState.items.filter(i => i.enabled);
+  if (selected.length === 0) { showToast('Legalább egy gamedata mappát jelölj ki!'); return; }
+
+  try {
+    const res = await fetch('/api/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        taskId: installState.taskId,
+        gamedataPaths: selected.map(i => i.absPath),
+        targetPath
+      })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast(`Telepítés elindítva (${selected.length} mappa)...`);
+      installBackdrop.classList.remove('open');
+      dlPanel.classList.remove('collapsed');
+      startPolling();
+    } else { showToast('Hiba: ' + data.error); }
+  } catch (e) { showToast('Nem sikerült a telepítési kérés elküldése.'); }
+}
+
+// ── Conflict Resolution Modal ──────────────────────────────────────────────
+function openConflictModal(task) {
+  conflictFilePath.textContent = task.conflict ? task.conflict.fileRelPath : 'Ismeretlen fájl';
+  conflictBackdrop.classList.add('open');
+}
+
+function closeConflictModal() {
+  conflictBackdrop.classList.remove('open');
+}
+
+async function resolveConflict(resolution) {
+  if (!currentConflictTask) return;
+  try {
+    const res = await fetch('/api/install/resolve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ taskId: currentConflictTask, resolution })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast('Döntés elküldve: ' + resolution.toUpperCase());
+    } else {
+      showToast('Hiba: ' + data.error);
+    }
+  } catch (e) {
+    showToast('Hálózati hiba történt.');
+  }
+}
+
+// ── Render: Loader/Error/Grid ─────────────────────────────────────────────
+function renderLoader() {
+  grid.innerHTML = `<div class="loader-wrap"><div class="radar"></div><div class="loader-text">SCANNING ZONE...</div></div>`;
+  pagination.innerHTML = '';
+}
+
+function renderError(msg) {
+  grid.innerHTML = `<div class="error-state"><div class="error-icon">⚠</div><h3>KAPCSOLATI HIBA</h3><p>${escHtml(msg)}</p><br><button class="btn btn-secondary" onclick="fetchAddons()" style="margin:auto">↺ Újra</button></div>`;
+}
+
+function renderGrid(addons) {
+  if (!addons || addons.length === 0) {
+    grid.innerHTML = `<div class="empty-state"><div class="empty-icon">🔍</div><h3>Nem találtunk addonokat</h3><p style="color:var(--text-dim);font-family:var(--font-mono);font-size:13px">Próbálj más feltételeket</p></div>`;
+    return;
+  }
+  grid.innerHTML = addons.map(a => cardHTML(a)).join('');
   grid.querySelectorAll('.addon-card').forEach((card, i) => {
     card.addEventListener('click', () => openModal(addons[i]));
   });
 }
 
-// ── Card HTML ─────────────────────────────────────────────────────────────
 function cardHTML(addon) {
   const thumb = addon.thumbnail
     ? `<img src="${escHtml(addon.thumbnail)}" alt="${escHtml(addon.title)}" loading="lazy" onerror="this.parentElement.innerHTML='<div class=\\'card-thumb-placeholder\\'>☢</div>'">`
     : `<div class="card-thumb-placeholder">☢</div>`;
-
-  const starsHtml = renderStars(addon.rating);
-  const dls = formatNum(addon.downloads);
-  const cat = addon.category ? `<span class="card-category-badge">${escHtml(addon.category.slice(0, 20))}</span>` : '';
-
+  const cat = addon.category ? `<span class="card-category-badge">${escHtml(addon.category.slice(0,20))}</span>` : '';
   return `
   <div class="addon-card">
-    <div class="card-thumb">
-      ${thumb}
-      ${cat}
-    </div>
+    <div class="card-thumb">${thumb}${cat}</div>
     <div class="card-body">
       <div class="card-title">${escHtml(addon.title)}</div>
       <div class="card-desc">${escHtml(addon.description || 'Nincs leírás.')}</div>
     </div>
     <div class="card-footer">
       <span class="card-stat">${addon.date ? '🕒 ' + formatDate(addon.date) : ''}</span>
-      ${addon.rating !== null ? `<span class="card-stat">${starsHtml}</span>` : ''}
     </div>
   </div>`;
 }
 
-// ── Render: Pagination ────────────────────────────────────────────────────
 function renderPagination(current, total) {
   if (total <= 1) { pagination.innerHTML = ''; return; }
-
-  let html = '';
-  html += `<button class="page-btn" ${current === 1 ? 'disabled' : ''} onclick="goPage(${current - 1})">← Előző</button>`;
-
+  let html = `<button class="page-btn" ${current===1?'disabled':''} onclick="goPage(${current-1})">← Előző</button>`;
   const pages = pageWindow(current, total);
   let prev = null;
   for (const p of pages) {
-    if (prev !== null && p - prev > 1) {
-      html += `<span class="page-btn" style="cursor:default;opacity:.4">…</span>`;
-    }
-    html += `<button class="page-btn ${p === current ? 'active' : ''}" onclick="goPage(${p})">${p}</button>`;
+    if (prev !== null && p - prev > 1) html += `<span class="page-btn" style="cursor:default;opacity:.4">…</span>`;
+    html += `<button class="page-btn ${p===current?'active':''}" onclick="goPage(${p})">${p}</button>`;
     prev = p;
   }
-
-  html += `<button class="page-btn" ${current === total ? 'disabled' : ''} onclick="goPage(${current + 1})">Következő →</button>`;
-
+  html += `<button class="page-btn" ${current===total?'disabled':''} onclick="goPage(${current+1})">Következő →</button>`;
   pagination.innerHTML = html;
 }
 
 function pageWindow(current, total) {
-  const delta = 2;
   const pages = new Set([1, total]);
-  for (let i = Math.max(2, current - delta); i <= Math.min(total - 1, current + delta); i++) {
-    pages.add(i);
-  }
-  return [...pages].sort((a, b) => a - b);
+  for (let i = Math.max(2, current-2); i <= Math.min(total-1, current+2); i++) pages.add(i);
+  return [...pages].sort((a,b) => a-b);
 }
 
-function goPage(p) {
-  state.page = p;
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-  fetchAddons();
-}
-
-// ── Update results count ──────────────────────────────────────────────────
+function goPage(p) { state.page = p; window.scrollTo({top:0,behavior:'smooth'}); fetchAddons(); }
 function updateResultsCount(count) {
-  const pageInfo = state.totalPages > 1 ? ` — ${state.page}/${state.totalPages}. oldal` : '';
-  resultsCount.innerHTML = `<strong>${count}</strong> addon${pageInfo}`;
+  const pi = state.totalPages > 1 ? ` — ${state.page}/${state.totalPages}. oldal` : '';
+  resultsCount.innerHTML = `<strong>${count}</strong> addon${pi}`;
 }
 
 // ── Modal ─────────────────────────────────────────────────────────────────
 async function openModal(addon) {
-  modalContent.innerHTML = `
-    <div class="loader-wrap" style="padding:60px 0">
-      <div class="radar"></div>
-      <div class="loader-text">LOADING...</div>
-    </div>`;
+  modalContent.innerHTML = `<div class="loader-wrap" style="padding:60px 0"><div class="radar"></div><div class="loader-text">LOADING...</div></div>`;
   modalBackdrop.classList.add('open');
   document.body.style.overflow = 'hidden';
-
   let detail = null;
   try {
     const res = await fetch(`/api/addon?url=${encodeURIComponent(addon.url)}`);
     const data = await res.json();
     if (data.success) detail = data;
-  } catch (e) {
-    console.error('Detail fetch failed:', e);
-  }
-
+  } catch (e) { console.error('Detail fetch failed:', e); }
   renderModal(addon, detail);
 }
 
 function renderModal(addon, detail) {
   const heroImg = (detail?.images?.[0] || addon.thumbnail)
-    ? `<img class="modal-hero" src="${escHtml(detail?.images?.[0] || addon.thumbnail)}" alt="${escHtml(addon.title)}" onerror="this.style.display='none'">`
+    ? `<img class="modal-hero" src="${escHtml(detail?.images?.[0]||addon.thumbnail)}" alt="${escHtml(addon.title)}" onerror="this.style.display='none'">`
     : '';
-
-  const starsHtml = renderStars(addon.rating);
-
-  // Description containing original formatted HTML
   const descHtml = detail?.description
     ? `<div class="modal-desc">${detail.description}</div>`
-    : addon.description
-    ? `<div class="modal-desc">${escHtml(addon.description)}</div>`
-    : '<div class="modal-desc">Nincs leírás.</div>';
+    : addon.description ? `<div class="modal-desc">${escHtml(addon.description)}</div>` : '<div class="modal-desc">Nincs leírás.</div>';
 
   const stats = detail?.stats || {};
-  
-  // Format metadata keys nicely
   const metaItems = [
     stats.uploader && { label: 'Feltöltő', value: escHtml(stats.uploader) },
     stats.filename && { label: 'Fájlnév', value: escHtml(stats.filename) },
-    stats.size && { label: 'Méret', value: escHtml(stats.size), cls: 'green' },
-    stats.downloads && { label: 'Letöltések száma', value: escHtml(stats.downloads) },
-    stats.added && { label: 'Létrehozva', value: escHtml(stats.added) },
-    addon.category && { label: 'Kategória', value: escHtml(addon.category) }
+    stats.size     && { label: 'Méret', value: escHtml(stats.size), cls: 'green' },
+    stats.downloads && { label: 'Letöltések', value: escHtml(stats.downloads) },
+    stats.added    && { label: 'Feltöltve', value: escHtml(stats.added) },
+    addon.category && { label: 'Kategória', value: escHtml(addon.category) },
   ].filter(Boolean);
 
-  const metaHTML = metaItems.map(m => `
-    <div class="meta-item">
-      <span class="meta-label">${m.label}</span>
-      <span class="meta-value ${m.cls || ''}">${m.value}</span>
-    </div>`).join('');
+  const metaHTML = metaItems.map(m =>
+    `<div class="meta-item"><span class="meta-label">${m.label}</span><span class="meta-value ${m.cls||''}">${m.value}</span></div>`
+  ).join('');
 
-  // Use the extracted direct download page or fallback to the addon URL
-  const dlTargetUrl = detail?.downloadLink || addon.url;
-
+  const dlUrl = detail?.downloadLink || addon.url;
   modalContent.innerHTML = `
     ${heroImg}
     <div class="modal-body">
-      <h2 class="modal-title">${escHtml(detail?.title || addon.title)}</h2>
+      <h2 class="modal-title">${escHtml(detail?.title||addon.title)}</h2>
       <div class="modal-meta">${metaHTML}</div>
       ${descHtml}
-      <div class="modal-actions" style="margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border);">
-        <button class="btn btn-primary" id="btn-addon-download">
-          ⬇ LETÖLTÉS
-        </button>
-        <a class="btn btn-secondary" href="${escHtml(addon.url)}" target="_blank" rel="noopener">
-          ☢ Megnyitás ModDB-n
-        </a>
+      <div class="modal-actions" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--border);">
+        <button class="btn btn-primary" id="btn-addon-download">⬇ LETÖLTÉS & TELEPÍTÉS</button>
+        <a class="btn btn-secondary" href="${escHtml(addon.url)}" target="_blank" rel="noopener">☢ Megnyitás ModDB-n</a>
         <button class="btn btn-secondary" onclick="closeModal()">← Bezárás</button>
       </div>
     </div>`;
-    
-  // Attach event to download button
+
   document.getElementById('btn-addon-download').addEventListener('click', () => {
-    startDownload(dlTargetUrl, detail?.title || addon.title);
+    closeModal();
+    startDownload(dlUrl, detail?.title || addon.title);
   });
 }
 
-function closeModal() {
-  modalBackdrop.classList.remove('open');
-  document.body.style.overflow = '';
-}
+function closeModal() { modalBackdrop.classList.remove('open'); document.body.style.overflow = ''; }
 
-// ── Event Listeners ────────────────────────────────────────────────────────
-
-// Search — debounced
+// ── Events ─────────────────────────────────────────────────────────────────
 let searchTimer;
 searchInput.addEventListener('input', () => {
   clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => {
-    state.query = searchInput.value.trim();
-    state.page = 1;
-    fetchAddons();
-  }, 500);
+  searchTimer = setTimeout(() => { state.query = searchInput.value.trim(); state.page = 1; fetchAddons(); }, 500);
 });
-
-sortSelect.addEventListener('change', () => {
-  state.sort = sortSelect.value;
-  state.page = 1;
-  fetchAddons();
-});
-
-categorySelect.addEventListener('change', () => {
-  state.category = categorySelect.value;
-  state.page = 1;
-  fetchAddons();
-});
-
+sortSelect.addEventListener('change', () => { state.sort = sortSelect.value; state.page = 1; fetchAddons(); });
+categorySelect.addEventListener('change', () => { state.category = categorySelect.value; state.page = 1; fetchAddons(); });
 modalClose.addEventListener('click', closeModal);
-modalBackdrop.addEventListener('click', (e) => {
-  if (e.target === modalBackdrop) closeModal();
-});
+modalBackdrop.addEventListener('click', e => { if (e.target === modalBackdrop) closeModal(); });
 
-// Settings triggers
-settingsTrigger.addEventListener('click', () => {
-  settingsBackdrop.classList.add('open');
-});
+settingsTrigger.addEventListener('click', () => settingsBackdrop.classList.add('open'));
 settingsClose.addEventListener('click', () => settingsBackdrop.classList.remove('open'));
 settingsCancel.addEventListener('click', () => settingsBackdrop.classList.remove('open'));
 settingsSave.addEventListener('click', saveSettings);
-settingsBackdrop.addEventListener('click', (e) => {
-  if (e.target === settingsBackdrop) settingsBackdrop.classList.remove('open');
-});
+settingsBackdrop.addEventListener('click', e => { if (e.target === settingsBackdrop) settingsBackdrop.classList.remove('open'); });
 
-// Downloads drawer toggle
-dlPanelToggle.addEventListener('click', () => {
-  dlPanel.classList.toggle('collapsed');
-});
+installClose.addEventListener('click', () => installBackdrop.classList.remove('open'));
+installCancel.addEventListener('click', () => installBackdrop.classList.remove('open'));
+installConfirm.addEventListener('click', confirmInstall);
+installSelectAll.addEventListener('click', selectAllGd);
+installBackdrop.addEventListener('click', e => { if (e.target === installBackdrop) installBackdrop.classList.remove('open'); });
 
-document.addEventListener('keydown', (e) => {
+dlPanelToggle.addEventListener('click', () => dlPanel.classList.toggle('collapsed'));
+
+// Bind Conflict Resolution dialog buttons
+document.getElementById('conflict-btn-overwrite').addEventListener('click', () => resolveConflict('overwrite'));
+document.getElementById('conflict-btn-overwrite-all').addEventListener('click', () => resolveConflict('overwrite_all'));
+document.getElementById('conflict-btn-skip').addEventListener('click', () => resolveConflict('skip'));
+document.getElementById('conflict-btn-skip-all').addEventListener('click', () => resolveConflict('skip_all'));
+document.getElementById('conflict-btn-abort').addEventListener('click', () => resolveConflict('abort'));
+
+document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     closeModal();
     settingsBackdrop.classList.remove('open');
+    installBackdrop.classList.remove('open');
+    conflictBackdrop.classList.remove('open');
   }
 });
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 function escHtml(str) {
   if (!str) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
-
-function formatNum(n) {
-  if (!n) return '0';
-  if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
-  if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
-  return String(n);
-}
-
 function formatDate(str) {
   if (!str) return '';
-  try {
-    const d = new Date(str);
-    if (isNaN(d)) return str;
-    return d.toLocaleDateString('hu-HU', { year: 'numeric', month: 'short', day: 'numeric' });
-  } catch { return str; }
+  try { const d = new Date(str); return isNaN(d) ? str : d.toLocaleDateString('hu-HU',{year:'numeric',month:'short',day:'numeric'}); }
+  catch { return str; }
 }
-
-function renderStars(rating) {
-  if (!rating) return '';
-  const full = Math.round(rating);
-  return Array.from({ length: 5 }, (_, i) =>
-    `<span class="star ${i < full ? 'filled' : ''}">★</span>`
-  ).join('');
-}
-
 function showToast(msg) {
   toast.textContent = msg;
   toast.classList.add('show');

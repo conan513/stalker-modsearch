@@ -6,6 +6,9 @@ const NodeCache = require('node-cache');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
+const execFileAsync = promisify(execFile);
 
 // Puppeteer Extra + Stealth Plugin
 const puppeteer = require('puppeteer-extra');
@@ -21,7 +24,8 @@ const ADDON_BASE = `${MODDB_BASE}/mods/stalker-anomaly/addons`;
 // ── Settings ──────────────────────────────────────────────────────────────
 const CONFIG_FILE = path.join(__dirname, 'config.json');
 let config = {
-  downloadPath: path.join(__dirname, 'downloads')
+  downloadPath: path.join(__dirname, 'downloads'),
+  installPath: '',
 };
 
 function loadConfig() {
@@ -57,6 +61,105 @@ try {
 
 // ── Active downloads tracking ──────────────────────────────────────────────
 const activeDownloads = {};
+
+// ── Archive / install helpers ─────────────────────────────────────────────
+async function extractArchive(archivePath, extractDir) {
+  fs.mkdirSync(extractDir, { recursive: true });
+  await execFileAsync('/usr/bin/7z', ['x', archivePath, `-o${extractDir}`, '-y'], { timeout: 300000 });
+}
+
+function findGamedataFolders(rootDir) {
+  const results = [];
+  function walk(dir, relPath) {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const absPath = path.join(dir, entry.name);
+      const rel = relPath ? `${relPath}/${entry.name}` : entry.name;
+      if (entry.name.toLowerCase() === 'gamedata') {
+        results.push({ absPath, relPath: rel, parentLabel: relPath || '(root)' });
+        // Don't recurse into the gamedata itself
+      } else {
+        walk(absPath, rel);
+      }
+    }
+  }
+  walk(rootDir, '');
+  results.sort((a, b) => a.relPath.localeCompare(b.relPath));
+  return results;
+}
+
+async function copyFileWithConflictResolution(srcPath, destPath, fileRelPath, task) {
+  if (fs.existsSync(destPath)) {
+    if (task.conflictResolution === 'overwrite_all') {
+      fs.copyFileSync(srcPath, destPath);
+      return;
+    }
+    if (task.conflictResolution === 'skip_all') {
+      return;
+    }
+
+    // Pause installation and prompt the user
+    task.status = 'conflict_pending';
+    task.conflict = {
+      fileRelPath,
+      srcPath,
+      destPath
+    };
+    task.conflictResponse = null;
+
+    console.log(`[INSTALL CONFLICT] Task ${task.id}: ${fileRelPath} already exists. Waiting for user response...`);
+
+    while (task.status === 'conflict_pending') {
+      if (task.conflictResponse) {
+        const resp = task.conflictResponse;
+        task.conflictResponse = null;
+
+        if (resp === 'overwrite') {
+          fs.copyFileSync(srcPath, destPath);
+          task.status = 'installing';
+          break;
+        } else if (resp === 'overwrite_all') {
+          task.conflictResolution = 'overwrite_all';
+          fs.copyFileSync(srcPath, destPath);
+          task.status = 'installing';
+          break;
+        } else if (resp === 'skip') {
+          task.status = 'installing';
+          break;
+        } else if (resp === 'skip_all') {
+          task.conflictResolution = 'skip_all';
+          task.status = 'installing';
+          break;
+        } else if (resp === 'abort') {
+          throw new Error('aborted');
+        }
+      }
+      await new Promise(r => setTimeout(r, 100));
+    }
+    task.conflict = null;
+  } else {
+    fs.copyFileSync(srcPath, destPath);
+  }
+}
+
+async function mergeDirectoryAsync(srcDir, destDir, baseDestDir, task) {
+  if (task.status === 'aborted' || task.status === 'failed') throw new Error('aborted');
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    const fileRelPath = path.relative(baseDestDir, destPath);
+
+    if (entry.isDirectory()) {
+      fs.mkdirSync(destPath, { recursive: true });
+      await mergeDirectoryAsync(srcPath, destPath, baseDestDir, task);
+    } else if (entry.isFile()) {
+      await copyFileWithConflictResolution(srcPath, destPath, fileRelPath, task);
+    }
+  }
+}
 
 // ── Browser singleton ─────────────────────────────────────────────────────
 let browser = null;
@@ -277,21 +380,100 @@ app.get('/api/settings', (req, res) => {
 });
 
 app.post('/api/settings', (req, res) => {
-  const { downloadPath } = req.body;
+  const { downloadPath, installPath } = req.body;
   if (!downloadPath) {
     return res.status(400).json({ success: false, error: 'Hiányzó elérési út' });
   }
-
   try {
     if (!fs.existsSync(downloadPath)) {
       fs.mkdirSync(downloadPath, { recursive: true });
     }
     config.downloadPath = downloadPath;
+    if (installPath !== undefined) config.installPath = installPath;
     saveConfig();
     res.json({ success: true, settings: config });
   } catch (e) {
     res.status(500).json({ success: false, error: `Hiba a mappa létrehozásakor: ${e.message}` });
   }
+});
+
+// Install wizard — get gamedata list for a task
+app.get('/api/install/gamedatas', (req, res) => {
+  const { taskId } = req.query;
+  const task = activeDownloads[taskId];
+  if (!task) return res.status(404).json({ success: false, error: 'Task not found' });
+  res.json({ success: true, gamedatas: task.gamedatas || [], title: task.title, extractDir: task.extractDir || '' });
+});
+
+// Install wizard — perform the merge
+app.post('/api/install', async (req, res) => {
+  const { taskId, gamedataPaths, targetPath } = req.body;
+  if (!gamedataPaths || !targetPath)
+    return res.status(400).json({ success: false, error: 'Hiányzó paraméterek' });
+
+  const task = activeDownloads[taskId];
+  if (!task) return res.status(404).json({ success: false, error: 'Task not found' });
+
+  res.json({ success: true, message: 'Telepítés elindítva' });
+
+  (async () => {
+    try {
+      task.status = 'installing';
+      task.conflictResolution = null;
+      task.conflict = null;
+
+      // Ensure targetPath folder exists (e.g. /path/to/stalker-anomaly)
+      fs.mkdirSync(targetPath, { recursive: true });
+
+      console.log(`[INSTALL] Task ${taskId}: merging ${gamedataPaths.length} gamedata(s) into ${targetPath}`);
+
+      for (const gdPath of gamedataPaths) {
+        if (task.status === 'aborted' || task.status === 'failed') break;
+
+        // Get the folder name itself (usually 'gamedata')
+        const folderName = path.basename(gdPath);
+        // Destination directory will be targetPath/gamedata
+        const destGdPath = path.join(targetPath, folderName);
+
+        // Ensure the destGdPath exists (e.g. /path/to/stalker-anomaly/gamedata)
+        fs.mkdirSync(destGdPath, { recursive: true });
+
+        console.log(`[INSTALL] Copying ${gdPath} -> ${destGdPath}`);
+        await mergeDirectoryAsync(gdPath, destGdPath, targetPath, task);
+      }
+
+      if (task.status !== 'aborted' && task.status !== 'failed') {
+        task.status = 'installed';
+        task.progress = 100;
+        console.log(`[INSTALL] Task ${taskId}: DONE`);
+      }
+    } catch (e) {
+      if (e.message === 'aborted') {
+        console.log(`[INSTALL] Task ${taskId}: aborted by user`);
+        task.status = 'failed';
+        task.error = 'Telepítés megszakítva a felhasználó által.';
+      } else {
+        console.error(`[INSTALL ERROR] Task ${taskId}:`, e.message);
+        task.status = 'install_failed';
+        task.error = `Telepítési hiba: ${e.message}`;
+      }
+    }
+  })();
+});
+
+// Resolve conflict for a specific install task
+app.post('/api/install/resolve', (req, res) => {
+  const { taskId, resolution } = req.body;
+  const task = activeDownloads[taskId];
+  if (!task) return res.status(404).json({ success: false, error: 'Task not found' });
+
+  if (task.status !== 'conflict_pending') {
+    return res.status(400).json({ success: false, error: 'Nincs függőben lévő ütközés ehhez a feladathoz.' });
+  }
+
+  console.log(`[INSTALL RESOLVED] Task ${taskId} -> user response: ${resolution}`);
+  task.conflictResponse = resolution;
+  res.json({ success: true });
 });
 
 // Background Downloader Endpoint
@@ -399,25 +581,19 @@ app.post('/api/download', async (req, res) => {
             activeDownloads[taskId].progress = Math.min(99, Math.round((stats.size / (1024 * 1024)) * 10) / 10); // show size in MB as progress until complete
           } catch(e) {}
         } else if (doneFile || (metaFileName && files.includes(metaFileName))) {
-          // Completed
-          activeDownloads[taskId].status = 'completed';
+          // Download confirmed complete
           activeDownloads[taskId].progress = 100;
           const finalFile = doneFile || metaFileName;
           activeDownloads[taskId].fileName = finalFile;
-          
           try {
             const stats = fs.statSync(path.join(config.downloadPath, finalFile));
             activeDownloads[taskId].totalBytes = stats.size;
           } catch(e) {}
-          
           console.log(`[DOWNLOAD COMPLETE] Task ${taskId} -> File: ${finalFile}`);
           finished = true;
         } else {
-          // If no crdownload and no doneFile, check if any new completed file matches the timestamp of start
-          // Fallback if metadata filename was empty or slightly different
-          const candidateFile = files.find(f => !f.endsWith('.crdownload') && !f.startsWith('.'));
+          const candidateFile = files.find(f => !f.endsWith('.crdownload') && !f.startsWith('.') && !f.startsWith('.extracted'));
           if (candidateFile && metaFileName === '') {
-            activeDownloads[taskId].status = 'completed';
             activeDownloads[taskId].progress = 100;
             activeDownloads[taskId].fileName = candidateFile;
             finished = true;
@@ -427,6 +603,29 @@ app.post('/api/download', async (req, res) => {
 
       if (counter >= maxWaitSeconds) {
         throw new Error('Letöltési időtúllépés (timeout).');
+      }
+
+      // ── Post-download: extract + scan for gamedata ────────────────────
+      if (finished && activeDownloads[taskId].fileName) {
+        const archivePath = path.join(config.downloadPath, activeDownloads[taskId].fileName);
+        const extractDir = path.join(config.downloadPath, '.extracted', taskId);
+        try {
+          activeDownloads[taskId].status = 'extracting';
+          console.log(`[EXTRACT] ${archivePath} -> ${extractDir}`);
+          await extractArchive(archivePath, extractDir);
+
+          activeDownloads[taskId].status = 'analyzing';
+          const gamedatas = findGamedataFolders(extractDir);
+          console.log(`[ANALYZE] Task ${taskId}: found ${gamedatas.length} gamedata(s)`);
+
+          activeDownloads[taskId].extractDir = extractDir;
+          activeDownloads[taskId].gamedatas = gamedatas;
+          activeDownloads[taskId].status = gamedatas.length > 0 ? 'ready' : 'extracted_no_gamedata';
+        } catch (exErr) {
+          console.error(`[EXTRACT ERROR] Task ${taskId}:`, exErr.message);
+          activeDownloads[taskId].status = 'failed';
+          activeDownloads[taskId].error = `Kibontási hiba: ${exErr.message}`;
+        }
       }
 
     } catch (err) {

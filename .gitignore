@@ -1,0 +1,38 @@
+# ── Node ──────────────────────────────────────────────────────────────────
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnp
+.pnp.js
+
+# ── Downloaded mods & extracted archives ──────────────────────────────────
+downloads/
+.extracted/
+
+# ── Config (contains local paths, keep out of repo) ───────────────────────
+config.json
+
+# ── Puppeteer / Chromium cache ────────────────────────────────────────────
+.cache/
+.local-chromium/
+
+# ── OS junk ───────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Editor / IDE ──────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ── Logs ──────────────────────────────────────────────────────────────────
+logs/
+*.log
+
+# ── Environment ───────────────────────────────────────────────────────────
+.env
+.env.*
