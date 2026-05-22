@@ -617,6 +617,152 @@ header {
 ::-webkit-scrollbar-thumb { background: var(--green-dim); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(57,255,20,0.5); }
 
+/* ── Settings button in header ── */
+.settings-btn-header {
+  background: rgba(255,152,0,0.06);
+  border: 1px solid rgba(255,152,0,0.3);
+  border-radius: 4px;
+  color: var(--amber);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 8px 14px;
+  cursor: pointer;
+  transition: all 0.2s;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+.settings-btn-header:hover {
+  background: rgba(255,152,0,0.15);
+  box-shadow: 0 0 10px rgba(255,152,0,0.2);
+}
+
+/* ── Active Downloads Panel ── */
+.dl-panel {
+  position: fixed; bottom: 0; right: 24px;
+  width: 320px;
+  background: rgba(5, 10, 3, 0.95);
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  z-index: 500;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 -8px 32px rgba(0,0,0,0.6);
+  transition: transform 0.3s ease;
+  overflow: hidden;
+  font-family: var(--font-ui);
+}
+
+.dl-panel-header {
+  background: rgba(57,255,20,0.08);
+  border-bottom: 1px solid var(--border);
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  user-select: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: var(--green);
+}
+.dl-panel-header:hover {
+  background: rgba(57,255,20,0.14);
+}
+.dl-panel-title {
+  font-weight: 700;
+}
+.dl-panel-count {
+  background: var(--green-dim);
+  color: #fff;
+  border-radius: 3px;
+  padding: 1px 6px;
+  font-size: 10px;
+}
+.dl-panel-arrow {
+  font-size: 10px;
+  transition: transform 0.3s;
+}
+
+.dl-panel-body {
+  max-height: 250px;
+  overflow-y: auto;
+  transition: max-height 0.3s ease;
+}
+
+/* Collapsed state */
+.dl-panel.collapsed .dl-panel-body {
+  max-height: 0;
+}
+.dl-panel.collapsed .dl-panel-arrow {
+  transform: rotate(180deg);
+}
+
+.dl-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.dl-item {
+  padding: 12px;
+  border-bottom: 1px solid rgba(57,255,20,0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: rgba(0,0,0,0.2);
+}
+.dl-item:last-child {
+  border-bottom: none;
+}
+
+.dl-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-bright);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dl-item-meta {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.dl-item-status {
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+.dl-item-status.downloading { color: var(--green); }
+.dl-item-status.completed { color: var(--green); font-weight: 700; }
+.dl-item-status.failed { color: var(--red); }
+.dl-item-status.fetching, .dl-item-status.preparing, .dl-item-status.opening { color: var(--amber); }
+
+.dl-progress-container {
+  width: 100%;
+  height: 4px;
+  background: rgba(57,255,20,0.1);
+  border-radius: 2px;
+  overflow: hidden;
+}
+.dl-progress-bar {
+  height: 100%;
+  width: 0%;
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green);
+  transition: width 0.3s ease;
+}
+.dl-item-status.failed ~ .dl-progress-container .dl-progress-bar {
+  background: var(--red);
+  box-shadow: none;
+}
+.dl-item-status.completed ~ .dl-progress-container .dl-progress-bar {
+  width: 100% !important;
+}
+
 /* ── Responsive ── */
 @media (max-width: 768px) {
   .header-inner { gap: 12px; }
@@ -626,4 +772,6 @@ header {
   .filters-bar { gap: 8px; padding: 12px; }
   .addons-grid { grid-template-columns: 1fr; gap: 12px; }
   .modal { margin: 0; border-radius: 0; max-height: 100vh; }
+  .dl-panel { width: calc(100% - 48px); right: 24px; }
 }
+
