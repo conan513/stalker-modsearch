@@ -51,6 +51,23 @@ const dlPanelCount = document.getElementById('dl-panel-count');
 const dlList       = document.getElementById('dl-list');
 const toast        = document.getElementById('toast');
 
+// Directory picker refs
+const dirPickerBackdrop = document.getElementById('dir-picker-backdrop');
+const dirPickerClose    = document.getElementById('dir-picker-close');
+const dirPickerCancel   = document.getElementById('dir-picker-cancel');
+const dirPickerSelect   = document.getElementById('dir-picker-select');
+const dirPickerNewFolder = document.getElementById('dir-picker-new-folder');
+const dirPickerSearch   = document.getElementById('dir-picker-search');
+
+// Base game installer refs
+const baseGameTrigger   = document.getElementById('base-game-trigger');
+const baseGameBackdrop  = document.getElementById('base-game-backdrop');
+const baseGameClose     = document.getElementById('base-game-close');
+const baseGameCancel    = document.getElementById('base-game-cancel');
+const baseGameInstallBtn = document.getElementById('base-game-install-btn');
+const baseGameTargetDir = document.getElementById('base-game-target-dir');
+const baseGamePathPreview = document.getElementById('base-game-path-preview');
+
 // ── Init ───────────────────────────────────────────────────────────────────
 async function init() {
   dlPanel.classList.add('collapsed');
@@ -199,7 +216,7 @@ function renderDownloads(downloads) {
       fetching: 'Zóna keresés...', opening: 'Lekérés...', preparing: 'Kapcsolódás...',
       downloading: 'Letöltés...', extracting: 'Kibontás...', analyzing: 'Elemzés...',
       ready: 'Kész ✓', installing: 'Telepítés...', installed: 'Telepítve ✓',
-      conflict_pending: 'Várakozás válaszra...',
+      conflict_pending: 'Várakozás válaszra...', configuring: 'Konfigurálás...',
       install_failed: 'Telepítési hiba', failed: 'Hiba', extracted_no_gamedata: 'Nincs gamedata'
     };
     const statusText = statusMap[dl.status] || dl.status;
@@ -709,8 +726,341 @@ document.addEventListener('keydown', e => {
     installBackdrop.classList.remove('open');
     conflictBackdrop.classList.remove('open');
     closeModManager();
+    closeDirPicker();
+    baseGameBackdrop.classList.remove('open');
   }
 });
+
+// ── Directory Picker ───────────────────────────────────────────────────────
+let currentDirPickerPath = '';
+let currentDirPickerParentPath = null;
+let currentDirPickerSubdirs = [];
+let activeTargetInput = null;
+
+function openDirPicker(targetInputVal) {
+  dirPickerSearch.value = '';
+  dirPickerBackdrop.classList.add('open');
+  loadDir(targetInputVal);
+}
+
+function closeDirPicker() {
+  dirPickerBackdrop.classList.remove('open');
+}
+
+async function loadDir(dirPath) {
+  const listDiv = document.getElementById('dir-picker-list');
+  listDiv.innerHTML = '<div style="color:var(--text-dim);font-size:12px;text-align:center;padding:20px;font-family:var(--font-mono);">Betöltés...</div>';
+  
+  try {
+    const res = await fetch(`/api/browse?path=${encodeURIComponent(dirPath || '')}`);
+    const data = await res.json();
+    if (data.success) {
+      currentDirPickerPath = data.currentPath;
+      currentDirPickerParentPath = data.parentPath;
+      currentDirPickerSubdirs = data.subdirs || [];
+      renderDirPicker(data);
+    } else {
+      currentDirPickerPath = data.currentPath || dirPath;
+      currentDirPickerParentPath = data.parentPath !== undefined ? data.parentPath : null;
+      currentDirPickerSubdirs = [];
+      renderDirPicker({
+        success: false,
+        error: data.error || 'Sikertelen betöltés',
+        currentPath: currentDirPickerPath,
+        parentPath: currentDirPickerParentPath,
+        subdirs: [],
+        writable: false
+      });
+    }
+  } catch (e) {
+    console.error('Error loading directory:', e);
+    listDiv.innerHTML = `<div style="color:var(--red);font-size:12px;text-align:center;padding:20px;font-family:var(--font-mono);">Hálózati hiba: ${e.message}</div>`;
+  }
+}
+
+function renderDirPicker(data) {
+  const writableSpan = document.getElementById('dir-picker-writable-status');
+  
+  renderBreadcrumbs(data.currentPath);
+
+  if (data.writable) {
+    writableSpan.textContent = 'Írható ✓';
+    writableSpan.className = 'dir-picker-writable writable';
+  } else {
+    writableSpan.textContent = data.currentPath === 'Ez a gép' ? '' : 'Nem írható ✗';
+    writableSpan.className = 'dir-picker-writable readonly';
+  }
+
+  renderDirList();
+}
+
+function renderBreadcrumbs(currentPath) {
+  const pathDiv = document.getElementById('dir-picker-path');
+  pathDiv.innerHTML = '';
+
+  if (!currentPath) {
+    const span = document.createElement('span');
+    span.textContent = '/';
+    pathDiv.appendChild(span);
+    return;
+  }
+
+  if (currentPath === 'Ez a gép') {
+    const span = document.createElement('span');
+    span.className = 'breadcrumb-item active';
+    span.textContent = '💻 Ez a gép';
+    pathDiv.appendChild(span);
+    return;
+  }
+
+  const parts = currentPath.split(/[/\\]/).filter(Boolean);
+  const isWindows = currentPath.includes(':') || currentPath.startsWith('\\\\');
+  
+  if (isWindows) {
+    const rootSpan = document.createElement('span');
+    rootSpan.className = 'breadcrumb-item link';
+    rootSpan.textContent = '💻 Ez a gép';
+    rootSpan.onclick = () => loadDir('my-computer');
+    pathDiv.appendChild(rootSpan);
+    
+    const sep = document.createElement('span');
+    sep.className = 'breadcrumb-separator';
+    sep.textContent = ' ➔ ';
+    pathDiv.appendChild(sep);
+  } else {
+    const rootSpan = document.createElement('span');
+    rootSpan.className = 'breadcrumb-item link';
+    rootSpan.textContent = '📁 /';
+    rootSpan.onclick = () => loadDir('/');
+    pathDiv.appendChild(rootSpan);
+  }
+
+  let accumulatedPath = '';
+  parts.forEach((part, idx) => {
+    if (idx > 0 || isWindows) {
+      const sep = document.createElement('span');
+      sep.className = 'breadcrumb-separator';
+      sep.textContent = ' ➔ ';
+      pathDiv.appendChild(sep);
+    }
+
+    if (isWindows) {
+      if (idx === 0) {
+        accumulatedPath = part + '\\';
+      } else {
+        accumulatedPath += (accumulatedPath.endsWith('\\') ? '' : '\\') + part;
+      }
+    } else {
+      accumulatedPath += '/' + part;
+    }
+
+    const span = document.createElement('span');
+    if (idx === parts.length - 1) {
+      span.className = 'breadcrumb-item active';
+      span.textContent = part;
+    } else {
+      span.className = 'breadcrumb-item link';
+      span.textContent = part;
+      const targetPath = accumulatedPath;
+      span.onclick = () => loadDir(targetPath);
+    }
+    pathDiv.appendChild(span);
+  });
+}
+
+function renderDirList(filterQuery = '') {
+  const listDiv = document.getElementById('dir-picker-list');
+  listDiv.innerHTML = '';
+
+  if (currentDirPickerParentPath) {
+    const upRow = document.createElement('div');
+    upRow.className = 'dir-picker-item parent-dir';
+    upRow.innerHTML = `<span>⬆ .. (Szülőmappa)</span>`;
+    const parentPath = currentDirPickerParentPath;
+    upRow.onclick = () => loadDir(parentPath);
+    listDiv.appendChild(upRow);
+  }
+
+  const filtered = currentDirPickerSubdirs.filter(sub => 
+    sub.toLowerCase().includes(filterQuery)
+  );
+
+  if (filtered.length === 0) {
+    const emptyMsg = document.createElement('div');
+    emptyMsg.style.color = 'var(--text-dim)';
+    emptyMsg.style.fontSize = '12px';
+    emptyMsg.style.textAlign = 'center';
+    emptyMsg.style.padding = '12px';
+    emptyMsg.style.fontFamily = 'var(--font-mono)';
+    emptyMsg.textContent = 'Nincsenek alkönyvtárak.';
+    listDiv.appendChild(emptyMsg);
+    return;
+  }
+
+  filtered.forEach(sub => {
+    const row = document.createElement('div');
+    row.className = 'dir-picker-item';
+    row.innerHTML = `<span>📁 ${escHtml(sub)}</span>`;
+    
+    let nextPath = '';
+    if (currentDirPickerPath === 'Ez a gép') {
+      nextPath = sub;
+    } else {
+      const isWindows = currentDirPickerPath.includes(':') || currentDirPickerPath.startsWith('\\\\');
+      const separator = isWindows ? '\\' : '/';
+      if (currentDirPickerPath.endsWith('/') || currentDirPickerPath.endsWith('\\')) {
+        nextPath = currentDirPickerPath + sub;
+      } else {
+        nextPath = currentDirPickerPath + separator + sub;
+      }
+    }
+    
+    const targetPath = nextPath;
+    row.onclick = () => loadDir(targetPath);
+    listDiv.appendChild(row);
+  });
+}
+
+async function createNewFolder() {
+  if (!currentDirPickerPath || currentDirPickerPath === 'Ez a gép') {
+    showToast('Itt nem hozható létre új mappa.');
+    return;
+  }
+  
+  const name = prompt('Add meg az új mappa nevét:');
+  if (!name || !name.trim()) return;
+  
+  try {
+    const res = await fetch('/api/browse/create-dir', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPath: currentDirPickerPath, name: name.trim() })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast('Mappa sikeresen létrehozva!');
+      await loadDir(currentDirPickerPath);
+    } else {
+      showToast('Hiba: ' + data.error);
+    }
+  } catch (e) {
+    showToast('Nem sikerült a mappát létrehozni.');
+  }
+}
+
+function selectDirectory() {
+  if (!currentDirPickerPath || currentDirPickerPath === 'Ez a gép') {
+    showToast('Kérlek válassz egy érvényes mappát!');
+    return;
+  }
+  if (activeTargetInput) {
+    activeTargetInput.value = currentDirPickerPath;
+    activeTargetInput.dispatchEvent(new Event('input'));
+  }
+  closeDirPicker();
+}
+
+// ── Base Game Installer ───────────────────────────────────────────────────
+function updateBaseGamePreview() {
+  let val = baseGameTargetDir.value.trim();
+  if (val) {
+    if ((val.endsWith('/') || val.endsWith('\\')) && val.length > 3) {
+      val = val.slice(0, -1);
+    }
+    baseGamePathPreview.textContent = val;
+  } else {
+    baseGamePathPreview.textContent = '...';
+  }
+}
+
+// ── Bind Events ───────────────────────────────────────────────────────────
+document.querySelectorAll('.browse-trigger-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const targetId = btn.getAttribute('data-target');
+    activeTargetInput = document.getElementById(targetId);
+    if (activeTargetInput) {
+      openDirPicker(activeTargetInput.value.trim());
+    }
+  });
+});
+
+dirPickerClose.addEventListener('click', closeDirPicker);
+dirPickerCancel.addEventListener('click', closeDirPicker);
+dirPickerSelect.addEventListener('click', selectDirectory);
+dirPickerNewFolder.addEventListener('click', createNewFolder);
+dirPickerBackdrop.addEventListener('click', e => { if (e.target === dirPickerBackdrop) closeDirPicker(); });
+dirPickerSearch.addEventListener('input', (e) => {
+  const query = e.target.value.toLowerCase().trim();
+  renderDirList(query);
+});
+
+baseGameTrigger.addEventListener('click', () => {
+  const instVal = settingsInstPath.value.trim();
+  if (instVal) {
+    const lastSlashIdx = Math.max(instVal.lastIndexOf('/'), instVal.lastIndexOf('\\'));
+    if (lastSlashIdx !== -1) {
+      baseGameTargetDir.value = instVal.substring(0, lastSlashIdx);
+    } else {
+      baseGameTargetDir.value = instVal;
+    }
+  } else {
+    baseGameTargetDir.value = '';
+  }
+  updateBaseGamePreview();
+  baseGameBackdrop.classList.add('open');
+});
+
+baseGameClose.addEventListener('click', () => baseGameBackdrop.classList.remove('open'));
+baseGameCancel.addEventListener('click', () => baseGameBackdrop.classList.remove('open'));
+baseGameBackdrop.addEventListener('click', e => { if (e.target === baseGameBackdrop) baseGameBackdrop.classList.remove('open'); });
+baseGameTargetDir.addEventListener('input', updateBaseGamePreview);
+
+baseGameInstallBtn.addEventListener('click', async () => {
+  const targetParentDir = baseGameTargetDir.value.trim();
+  if (!targetParentDir) {
+    showToast('Kérlek add meg a célmappát!');
+    return;
+  }
+  
+  baseGameInstallBtn.disabled = true;
+  baseGameInstallBtn.textContent = 'Indítás...';
+  
+  try {
+    const res = await fetch('/api/install-base', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetParentDir })
+    });
+    const data = await res.json();
+    if (data.success) {
+      showToast('Alapjáték telepítés elindítva!');
+      baseGameBackdrop.classList.remove('open');
+      dlPanel.classList.remove('collapsed');
+      pollDownloads();
+    } else {
+      showToast('Hiba: ' + data.error);
+    }
+  } catch (e) {
+    showToast('Hálózati hiba.');
+  } finally {
+    baseGameInstallBtn.disabled = false;
+    baseGameInstallBtn.textContent = '⬇ LETÖLTÉS & TELEPÍTÉS INDÍTÁSA';
+  }
+});
+
+if (settingsInstPath) {
+  settingsInstPath.addEventListener('input', () => {
+    const val = settingsInstPath.value.trim();
+    if (val) {
+      const lastSlashIdx = Math.max(val.lastIndexOf('/'), val.lastIndexOf('\\'));
+      if (lastSlashIdx !== -1) {
+        const parent = val.substring(0, lastSlashIdx);
+        const separator = val.charAt(lastSlashIdx);
+        settingsDlPath.value = parent + separator + 'downloads';
+      }
+    }
+  });
+}
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 function escHtml(str) {
