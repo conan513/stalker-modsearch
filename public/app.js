@@ -30,6 +30,7 @@ const settingsCancel   = document.getElementById('settings-cancel');
 const settingsSave     = document.getElementById('settings-save');
 const settingsDlPath   = document.getElementById('settings-dl-path');
 const settingsInstPath = document.getElementById('settings-inst-path');
+const settingsAutoTranslate = document.getElementById('settings-auto-translate');
 
 // Install wizard backdrop and target folder input
 const installBackdrop  = document.getElementById('install-backdrop');
@@ -102,6 +103,7 @@ async function loadSettings() {
       settingsDlPath.value = data.settings.downloadPath || '';
       if (settingsInstPath) settingsInstPath.value = data.settings.installPath || '';
       if (installTargetPath) installTargetPath.value = data.settings.installPath || '';
+      if (settingsAutoTranslate) settingsAutoTranslate.checked = !!data.settings.autoTranslate;
     }
   } catch (e) { console.error('Settings load failed:', e); }
 }
@@ -113,7 +115,11 @@ async function saveSettings() {
     const res = await fetch('/api/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ downloadPath, installPath: settingsInstPath ? settingsInstPath.value.trim() : '' })
+      body: JSON.stringify({
+        downloadPath,
+        installPath: settingsInstPath ? settingsInstPath.value.trim() : '',
+        autoTranslate: settingsAutoTranslate ? settingsAutoTranslate.checked : false
+      })
     });
     const data = await res.json();
     if (data.success) {
@@ -589,12 +595,18 @@ function renderModal(addon, detail) {
     `<div class="meta-item"><span class="meta-label">${m.label}</span><span class="meta-value ${m.cls||''}">${m.value}</span></div>`
   ).join('');
 
+  const isAuto = settingsAutoTranslate && settingsAutoTranslate.checked;
+  const translateControl = isAuto
+    ? `<div style="font-family:var(--font-mono);font-size:10px;color:var(--green-dim);margin-bottom:14px;display:flex;align-items:center;gap:4px;">🌐 Automatikusan lefordítva (magyar)</div>`
+    : `<button class="btn btn-secondary" style="padding:4px 10px;font-size:11px;margin-bottom:14px;display:inline-flex;align-items:center;gap:6px;border-color:rgba(57,255,20,0.2);" onclick="translateModalContent(this)">🌐 Fordítás magyarra</button>`;
+
   const dlUrl = detail?.downloadLink || addon.url;
   modalContent.innerHTML = `
     ${heroImg}
     <div class="modal-body">
       <h2 class="modal-title">${escHtml(detail?.title||addon.title)}</h2>
       <div class="modal-meta">${metaHTML}</div>
+      ${translateControl}
       ${descHtml}
       <div class="modal-actions" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--border);">
         <button class="btn btn-primary" id="btn-addon-download">⬇ LETÖLTÉS & TELEPÍTÉS</button>
@@ -607,6 +619,48 @@ function renderModal(addon, detail) {
     closeModal();
     startDownload(dlUrl, detail?.title || addon.title);
   });
+}
+
+async function translateModalContent(btn) {
+  const titleEl = document.querySelector('#modal-content .modal-title');
+  const descEl = document.querySelector('#modal-content .modal-desc');
+  if (!titleEl || !descEl) return;
+  
+  const originalTitle = titleEl.textContent;
+  const originalDescHtml = descEl.innerHTML;
+  
+  btn.disabled = true;
+  btn.textContent = '🌐 Fordítás...';
+  
+  try {
+    const [titleRes, descRes] = await Promise.all([
+      fetch('/api/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: originalTitle, isHtml: false })
+      }).then(r => r.json()),
+      fetch('/api/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: originalDescHtml, isHtml: true })
+      }).then(r => r.json())
+    ]);
+    
+    if (titleRes.success && titleRes.translated) {
+      titleEl.textContent = titleRes.translated;
+    }
+    if (descRes.success && descRes.translated) {
+      descEl.innerHTML = descRes.translated;
+    }
+    
+    btn.innerHTML = '✔ Lefordítva';
+    btn.style.color = 'var(--green)';
+    btn.style.borderColor = 'rgba(57,255,20,0.3)';
+  } catch (e) {
+    showToast('Fordítási hiba történt.');
+    btn.disabled = false;
+    btn.textContent = '🌐 Fordítás magyarra';
+  }
 }
 
 function closeModal() { modalBackdrop.classList.remove('open'); document.body.style.overflow = ''; }

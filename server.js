@@ -26,6 +26,7 @@ const CONFIG_FILE = path.join(__dirname, 'config.json');
 let config = {
   downloadPath: path.join(__dirname, 'downloads'),
   installPath: '',
+  autoTranslate: false,
 };
 
 function loadConfig() {
@@ -347,6 +348,71 @@ function parseAddonDetail(html) {
   };
 }
 
+// ── Translation Helpers ───────────────────────────────────────────────────
+async function translateText(text, sl = 'en', tl = 'hu') {
+  if (!text) return '';
+  const sliced = text.slice(0, 5000);
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=${tl}&dt=t&q=${encodeURIComponent(sliced)}`;
+  
+  try {
+    const res = await globalThis.fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+      }
+    });
+    if (!res.ok) throw new Error(`Google Translate returned status ${res.status}`);
+    const json = await res.json();
+    if (json && json[0]) {
+      return json[0].map(item => item[0]).join('');
+    }
+    return text;
+  } catch (e) {
+    console.error('[TRANSLATION EXCEPTION]', e.message);
+    return text;
+  }
+}
+
+async function translateHtml(html, sl = 'en', tl = 'hu') {
+  if (!html) return '';
+  try {
+    const $ = cheerio.load(`<div>${html}</div>`);
+    const root = $('div').first();
+    
+    const textNodes = [];
+    function traverse(node) {
+      if (node.type === 'text') {
+        const trimmed = node.data.trim();
+        if (trimmed.length > 0) {
+          textNodes.push(node);
+        }
+      } else if (node.children) {
+        node.children.forEach(traverse);
+      }
+    }
+    
+    traverse(root[0]);
+    
+    if (textNodes.length === 0) return html;
+    
+    const originalTexts = textNodes.map(node => node.data);
+    const joinedText = originalTexts.join('\n|||\n');
+    const translatedJoined = await translateText(joinedText, sl, tl);
+    const translatedTexts = translatedJoined.split(/\s*\|\|\|\s*/);
+    
+    textNodes.forEach((node, idx) => {
+      if (translatedTexts[idx] !== undefined) {
+        node.data = translatedTexts[idx];
+      }
+    });
+    
+    return root.html();
+  } catch (e) {
+    console.error('[HTML TRANSLATE ERROR]', e.message);
+    return html;
+  }
+}
+
+
 // ── Express ───────────────────────────────────────────────────────────────
 app.use(cors());
 app.use(express.json());
@@ -400,10 +466,31 @@ app.get('/api/addon', async (req, res) => {
     if (!url || !url.includes('moddb.com')) return res.status(400).json({ success: false, error: 'Invalid URL' });
     const html = await fetchPage(url);
     const detail = parseAddonDetail(html);
+
+    if (config.autoTranslate) {
+      console.log(`[TRANSLATE] Auto-translating detail page: ${detail.title}`);
+      detail.title = await translateText(detail.title, 'en', 'hu');
+      detail.description = await translateHtml(detail.description, 'en', 'hu');
+    }
+
     res.json({ success: true, ...detail });
   } catch (err) {
     console.error('[ERROR]', err.message);
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// Manual translation endpoint
+app.post('/api/translate', async (req, res) => {
+  const { text, isHtml } = req.body;
+  if (!text) return res.status(400).json({ success: false, error: 'Missing text' });
+  try {
+    const translated = isHtml 
+      ? await translateHtml(text, 'en', 'hu')
+      : await translateText(text, 'en', 'hu');
+    res.json({ success: true, translated });
+  } catch (e) {
+    res.status(500).json({ success: false, error: e.message });
   }
 });
 
@@ -413,7 +500,7 @@ app.get('/api/settings', (req, res) => {
 });
 
 app.post('/api/settings', (req, res) => {
-  const { downloadPath, installPath } = req.body;
+  const { downloadPath, installPath, autoTranslate } = req.body;
   if (!downloadPath) {
     return res.status(400).json({ success: false, error: 'Hiányzó elérési út' });
   }
@@ -423,6 +510,7 @@ app.post('/api/settings', (req, res) => {
     }
     config.downloadPath = downloadPath;
     if (installPath !== undefined) config.installPath = installPath;
+    if (autoTranslate !== undefined) config.autoTranslate = !!autoTranslate;
     saveConfig();
     res.json({ success: true, settings: config });
   } catch (e) {
